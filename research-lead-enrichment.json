@@ -1,0 +1,686 @@
+{
+  "name": "Research Lead Enrichment, AI Scoring & Outreach Drafts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "1d71d24b-8b8c-4926-9ae0-2857a59db99d",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cdf3608b-d751-5ef5-a427-4c486600f125",
+              "name": "client_company",
+              "value": "Acme BioSystems",
+              "type": "string"
+            },
+            {
+              "id": "c17835ed-4ee4-5c68-9e83-5f10c2687458",
+              "name": "client_products",
+              "value": "Benchtop and pilot-scale bioreactors, cell culture consumables, and process-monitoring sensors",
+              "type": "string"
+            },
+            {
+              "id": "e815e973-1439-5670-a179-059b639b30c4",
+              "name": "ideal_customer",
+              "value": "University and industry labs doing cell culture, fermentation, bioprocess development or biomanufacturing",
+              "type": "string"
+            },
+            {
+              "id": "cf4344db-a0df-5086-85ad-71a25612f370",
+              "name": "target_keywords",
+              "value": "bioreactor, fermentation, cell culture, bioprocess, scale-up, downstream processing, biomanufacturing",
+              "type": "string"
+            },
+            {
+              "id": "338026ef-c6ad-5696-85cc-7f62bd137110",
+              "name": "sender_name",
+              "value": "Alex Morgan",
+              "type": "string"
+            },
+            {
+              "id": "1a09269b-b8bc-53d5-abde-8e852ac47e78",
+              "name": "sender_title",
+              "value": "Business Development Manager",
+              "type": "string"
+            },
+            {
+              "id": "c8b62a1f-4eca-5318-a78d-dd255ddcd6ce",
+              "name": "sender_extra",
+              "value": "www.example.com",
+              "type": "string"
+            },
+            {
+              "id": "9bd19a2a-9c2e-5d82-819a-8375d6ceb4b9",
+              "name": "openalex_mailto",
+              "value": "your-email@example.com",
+              "type": "string"
+            },
+            {
+              "id": "b49ce9a6-0135-5352-822d-6b5c6b0303c0",
+              "name": "alert_gmail_query",
+              "value": "label:research-alerts is:unread",
+              "type": "string"
+            },
+            {
+              "id": "26892246-f695-50b4-9847-699d26333f8f",
+              "name": "min_score_for_draft",
+              "value": 40,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "dce35f0a-5a13-4119-90de-b7094cd72143",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1104,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "limit": 25,
+        "simple": false,
+        "filters": {
+          "q": "={{ $('Config').first().json.alert_gmail_query }}",
+          "readStatus": "unread"
+        },
+        "options": {}
+      },
+      "id": "2b43a088-3c1a-4cc3-9a4b-432db29f3e5d",
+      "name": "Get Alert Emails",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1312,
+        528
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "thread",
+        "operation": "removeLabels",
+        "threadId": "={{ $json.threadId }}",
+        "labelIds": [
+          "UNREAD"
+        ]
+      },
+      "id": "9ca195d2-500a-4160-b10e-7690dbd7d2e5",
+      "name": "Mark Thread Read",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1568,
+        528
+      ],
+      "retryOnFail": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract article links, DOIs, PubMed IDs, PMC IDs (and title fallbacks) from alert emails\nconst cfg = $('Config').first().json;\nconst mailto = encodeURIComponent(cfg.openalex_mailto || '');\nconst SKIP = /(accounts\\.google|support\\.google|mail\\.google|myaccount|unsubscribe|googleusercontent|scholar_alerts|alerts\\/(manage|unsub)|\\.(png|jpg|gif)(\\?|$))/i;\n\nconst unwrap = (raw) => {\n  let u = raw.replace(/&amp;/g, '&').replace(/[)\\].,;]+$/, '');\n  try {\n    const x = new URL(u);\n    const inner = x.searchParams.get('url') || (x.pathname === '/url' ? x.searchParams.get('q') : null);\n    if (inner && /^https?:/i.test(inner)) return inner;\n  } catch (e) {}\n  return u;\n};\nconst cleanDoi = (d) => d.replace(/[.,;:)\\]>]+$/, '').toLowerCase();\nconst DOI_RE = /10\\.\\d{4,9}\\/[^\\s\"'<>?&#]+/gi;\n\nconst found = new Map();\nconst add = (rec) => { const k = `${rec.id_type}:${rec.id_value}`.toLowerCase(); if (!found.has(k)) found.set(k, rec); };\n\nfor (const item of $input.all()) {\n  const j = item.json;\n  const body = [j.html, j.textAsHtml, j.text, j.snippet].filter(Boolean).join('\\n');\n  if (!body) continue;\n  const base = { message_id: j.id, thread_id: j.threadId, alert_subject: j.subject || '' };\n\n  // anchors: href + visible text (used for title fallback)\n  const anchors = [...body.matchAll(/<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi)]\n    .map(m => ({ href: unwrap(m[1]), text: m[2].replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim() }));\n  const bareLinks = [...body.matchAll(/https?:\\/\\/[^\\s\"'<>]+/gi)].map(m => ({ href: unwrap(m[0]), text: '' }));\n  const links = [...anchors, ...bareLinks].filter(l => l.href && !SKIP.test(l.href));\n\n  for (const l of links) {\n    let hit = false;\n    let dec = l.href; try { dec = decodeURIComponent(l.href); } catch (e) {}\n    for (const m of dec.matchAll(DOI_RE)) { const d = cleanDoi(m[0]); add({ ...base, id_type: 'doi', id_value: d, article_url: l.href, openalex_url: `https://api.openalex.org/works/doi:${encodeURI(d)}` }); hit = true; }\n    let m;\n    if ((m = l.href.match(/pubmed\\.ncbi\\.nlm\\.nih\\.gov\\/(\\d{5,9})/i)) || (m = l.href.match(/ncbi\\.nlm\\.nih\\.gov\\/pubmed\\/(\\d{5,9})/i))) {\n      add({ ...base, id_type: 'pmid', id_value: m[1], article_url: l.href, openalex_url: `https://api.openalex.org/works/pmid:${m[1]}` }); hit = true;\n    }\n    if ((m = l.href.match(/(PMC\\d{5,9})/i))) {\n      add({ ...base, id_type: 'pmcid', id_value: m[1].toUpperCase(), article_url: l.href, openalex_url: `https://api.openalex.org/works/pmcid:${m[1].toUpperCase()}` }); hit = true;\n    }\n    // Title fallback (lower precision): link text that looks like a paper title\n    if (!hit && l.text.length >= 30 && l.text.split(' ').length >= 5 && !/unsubscribe|view in browser|manage|privacy/i.test(l.text)) {\n      add({ ...base, id_type: 'title', id_value: l.text, article_url: l.href, query_title: l.text,\n            openalex_url: `https://api.openalex.org/works?search=${encodeURIComponent(l.text)}&per-page=1` });\n    }\n  }\n  // bare DOIs / PMIDs in plain text\n  for (const m of body.matchAll(DOI_RE)) { const d = cleanDoi(m[0]); add({ ...base, id_type: 'doi', id_value: d, article_url: `https://doi.org/${d}`, openalex_url: `https://api.openalex.org/works/doi:${encodeURI(d)}` }); }\n  for (const m of body.matchAll(/PMID:?\\s*(\\d{5,9})/gi)) add({ ...base, id_type: 'pmid', id_value: m[1], article_url: `https://pubmed.ncbi.nlm.nih.gov/${m[1]}/`, openalex_url: `https://api.openalex.org/works/pmid:${m[1]}` });\n}\n\nconst out = [...found.values()].slice(0, 60).map(r => ({ json: r }));\nreturn out;"
+      },
+      "id": "349c99b6-86d8-44d6-b863-cfc5506e7ac1",
+      "name": "Extract Papers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.openalex_url }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "select",
+              "value": "id,doi,title,display_name,publication_year,publication_date,type,primary_location,authorships,abstract_inverted_index,topics,keywords,funders,awards,cited_by_count,open_access"
+            },
+            {
+              "name": "mailto",
+              "value": "={{ $('Config').first().json.openalex_mailto }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "n8n-research-leads/1.0 (mailto:see-config)"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 400
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "15b25362-e31d-45eb-bc50-184538bf9cfe",
+      "name": "OpenAlex Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1776,
+        352
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalise OpenAlex responses, drop failures, and de-duplicate across runs (workflow static data, 90-day memory)\nconst sd = $getWorkflowStaticData('global');\nsd.processed = sd.processed || {};\nconst now = Date.now();\nfor (const k of Object.keys(sd.processed)) if (now - sd.processed[k] > 90 * 86400000) delete sd.processed[k];\n\nconst queries = $('Extract Papers').all();\nconst tok = (s) => new Set((s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\\s+/).filter(w => w.length > 3));\nconst out = [];\n$input.all().forEach((it, i) => {\n  let w = it.json;\n  if (w && Array.isArray(w.results)) w = w.results[0];          // title-search mode\n  if (!w || !w.id || w.error) return;\n  const q = queries[i]?.json;\n  if (q && q.id_type === 'title') {                               // guard against wrong fuzzy matches\n    const a = tok(q.query_title), b = tok(w.title || w.display_name);\n    const inter = [...a].filter(x => b.has(x)).length;\n    if (!a.size || inter / a.size < 0.6) return;\n  }\n  if (sd.processed[w.id]) return;\n  sd.processed[w.id] = now;\n  out.push({ json: { ...w, _source_id_type: q?.id_type, _article_url: q?.article_url } });\n});\nreturn out;"
+      },
+      "id": "ccfe057a-836a-44d7-a73b-3b30d61c489b",
+      "name": "Dedupe Works",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.doi ? 'DOI:\"' + $json.doi.replace('https://doi.org/','') + '\"' : 'EXT_ID:0' }}"
+            },
+            {
+              "name": "resultType",
+              "value": "core"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "pageSize",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 300
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "7c98b41e-6d76-4816-a275-6c3d38d9744e",
+      "name": "Europe PMC Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        352
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Expand authors, find emails, rank deterministically, keep ONE contact per paper\nconst works = $('Dedupe Works').all();\nconst epmc = $input.all();\nconst GENERIC = /^(info|admin|office|contact|support|hello|press|webmaster|noreply|no-reply|editor|journal|permissions|sales|help)@/i;\nconst EMAIL_RE = /[A-Za-z0-9._%+\\-]+@[A-Za-z0-9\\-]+(?:\\.[A-Za-z0-9\\-]+)*\\.[A-Za-z]{2,}/g;\nconst norm = (s) => (s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');\nconst emailsIn = (t) => [...new Set(((t || '').match(EMAIL_RE) || []).map(e => e.replace(/[.,;]+$/, '').toLowerCase()))];\nconst out = [];\n\nworks.forEach((wi, i) => {\n  const w = wi.json;\n  const ep = epmc[i]?.json || {};\n  const epRes = ep?.resultList?.result?.[0] || {};\n  const epAuthors = epRes?.authorList?.author || [];\n\n  // abstract\n  let abstract = '';\n  if (w.abstract_inverted_index) {\n    const arr = [];\n    for (const [word, pos] of Object.entries(w.abstract_inverted_index)) pos.forEach(p => arr[p] = word);\n    abstract = arr.join(' ').slice(0, 2500);\n  }\n\n  const auths = w.authorships || [];\n  const n = auths.length;\n  const cands = auths.map((a, idx) => {\n    const name = a.author?.display_name || '';\n    const last = norm(name.trim().split(/\\s+/).slice(-1)[0]);\n    const rawAff = a.raw_affiliation_strings || [];\n    const insts = (a.institutions || []).map(x => x.display_name).filter(Boolean);\n    let emails = emailsIn(rawAff.join(' '));\n    let emailSource = emails.length ? 'openalex_affiliation' : '';\n    const epA = last ? epAuthors.find(x => norm(x.lastName) === last) : null;\n    if (epA) {\n      const e2 = emailsIn(JSON.stringify(epA.authorAffiliationDetailsList || ''));\n      if (e2.length) { emails = [...new Set(emails.concat(e2))]; emailSource = emailSource || 'europepmc'; }\n    }\n    return { idx, name, last, orcid: a.author?.orcid || null, is_corresponding: !!a.is_corresponding,\n             institutions: insts, affiliation_raw: rawAff.slice(0, 2), emails, email_source: emailSource, name_match: false };\n  });\n\n  // unassigned emails found anywhere in Europe PMC record -> try to match by surname\n  const globalEmails = emailsIn(JSON.stringify(epRes.authorList || '') + ' ' + (epRes.affiliation || ''));\n  const assigned = new Set(cands.flatMap(c => c.emails));\n  for (const e of globalEmails.filter(e => !assigned.has(e))) {\n    const local = norm(e.split('@')[0]);\n    const c = cands.find(c => c.last.length >= 3 && local.includes(c.last));\n    if (c) { c.emails.push(e); c.email_source = c.email_source || 'europepmc_match'; }\n  }\n  // flag emails whose local-part matches the author's surname\n  cands.forEach(c => { c.emails = c.emails.sort((a, b) => (GENERIC.test(a) ? 1 : 0) - (GENERIC.test(b) ? 1 : 0));\n    c.email = c.emails[0] || ''; c.name_match = !!(c.email && c.last.length >= 3 && norm(c.email.split('@')[0]).includes(c.last)); });\n\n  // deterministic ranking\n  cands.forEach(c => {\n    let s = 0;\n    if (c.is_corresponding) s += 50;\n    if (c.email) { s += 30; if (GENERIC.test(c.email)) s -= 25; if (c.name_match) s += 10; }\n    if (c.institutions.length) s += 10;\n    if (n > 1 && c.idx === n - 1) s += 8;     // senior / PI position\n    if (c.idx === 0) s += 3;\n    if (c.orcid) s += 2;\n    c.rank_score = s;\n  });\n  cands.sort((a, b) => b.rank_score - a.rank_score || b.idx - a.idx);\n  const lead = cands[0];\n  if (!lead) return;\n\n  const funders = [...new Set([\n    ...(w.funders || []).map(funder => funder.display_name),\n    ...(w.awards || []).map(award => award.funder_display_name),\n    ...(w.grants || []).map(grant => grant.funder_display_name)\n  ].filter(Boolean))];\n  out.push({ json: {\n    paper: {\n      openalex_id: w.id, title: w.title || w.display_name, doi: w.doi || '', year: w.publication_year, date: w.publication_date,\n      journal: w.primary_location?.source?.display_name || '', url: w.doi || w._article_url || w.primary_location?.landing_page_url || '',\n      topics: (w.topics || []).slice(0, 5).map(t => t.display_name), keywords: (w.keywords || []).slice(0, 8).map(k => k.display_name),\n      funders, cited_by_count: w.cited_by_count, open_access: w.open_access?.is_oa ?? null, abstract, author_count: n\n    },\n    lead: {\n      name: lead.name, email: lead.email, email_source: lead.email_source, name_match: lead.name_match,\n      is_corresponding: lead.is_corresponding, orcid: lead.orcid,\n      position: lead.idx === 0 ? 'first author' : (n > 1 && lead.idx === n - 1 ? 'last author' : `author #${lead.idx + 1} of ${n}`),\n      institutions: lead.institutions, affiliation_raw: lead.affiliation_raw, rank_score: lead.rank_score\n    },\n    alternates: cands.slice(1, 4).map(c => ({ name: c.name, email: c.email, rank_score: c.rank_score }))\n  }});\n});\nreturn out;"
+      },
+      "id": "115e334b-6043-4957-bbb5-8ff4e7c5fcc3",
+      "name": "Select Best Author per Paper",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7c55a96f-62ca-5d55-9bfb-60fbd4fb11d7",
+              "leftValue": "={{ $json.lead.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "22c36780-beeb-4a5d-a0d6-77427f1432b1",
+      "name": "Has Reachable Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        352
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "9271b0cb-832c-43b7-8d3e-9d847726681f",
+      "name": "Skip - No Email",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=CLIENT\nCompany: {{ $('Config').first().json.client_company }}\nProducts / equipment: {{ $('Config').first().json.client_products }}\nIdeal customer: {{ $('Config').first().json.ideal_customer }}\nTarget keywords: {{ $('Config').first().json.target_keywords }}\n\nPAPER\nTitle: {{ $json.paper.title }}\nJournal / year: {{ $json.paper.journal }} / {{ $json.paper.year }}\nTopics: {{ $json.paper.topics.join(', ') }}\nKeywords: {{ $json.paper.keywords.join(', ') }}\nFunders: {{ $json.paper.funders.join(', ') || 'none listed' }}\nCited by: {{ $json.paper.cited_by_count }} | Open access: {{ $json.paper.open_access }}\nNumber of authors: {{ $json.paper.author_count }}\nAbstract: {{ $json.paper.abstract || 'not available' }}\n\nSELECTED CONTACT\nName: {{ $json.lead.name }}\nRole in paper: {{ $json.lead.position }}{{ $json.lead.is_corresponding ? ' (corresponding author)' : '' }}\nInstitution(s): {{ $json.lead.institutions.join('; ') || $json.lead.affiliation_raw.join('; ') || 'unknown' }}\nOther candidate authors considered: {{ $json.alternates.map(a => a.name).join(', ') || 'none' }}",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a senior B2B lead-qualification analyst and outreach copywriter for the CLIENT described in the user message. You evaluate ONE scientific paper and ONE selected contact (author) and decide how good a sales lead they are, then write a short personalised first-touch email.\n\nSCORING RUBRIC (integers only, total 100):\n1. scientific_relevance (0-30): how closely the paper's topic, methods and keywords match the client's target keywords and ideal customer. 0-8 unrelated, 9-18 adjacent, 19-25 clearly relevant, 26-30 core match.\n2. product_fit (0-25): whether the work implies a need for the client's specific products/equipment (instruments, consumables, processes mentioned or implied by methods).\n3. scale_up_potential (0-20): signs the work is moving from bench toward pilot/production/commercialisation (process development, yield, bioreactor/pilot scale, translational or industrial language, bigger cohorts).\n4. funding_signals (0-15): named funders or grants (government, industry, large foundations score higher), industry co-authors, commercial affiliations. No evidence = 0-3.\n5. decision_maker (0-10): corresponding author or last/senior author at a research institution or company = high; first author student or unclear role = low.\n\nRULES:\n- Use ONLY facts present in the input. Never invent results, funding, equipment or prior relationships. If evidence is missing, score low and say so in the rationale.\n- Be conservative: reserve 75+ totals for genuinely strong fits.\n- rationale: one concise sentence per criterion.\n- email_body: 100-140 words, plain professional tone, no hype, no emojis, no placeholders like [Name]. Address the contact by surname with the appropriate salutation (Dr. if unsure of title is acceptable). Reference the specific paper by title or finding in the first two sentences, connect it to ONE relevant client offering, and end with a soft low-pressure call to action (e.g. offer a short call or send a brief overview). Do not include a signature or sign-off; it is added automatically. Do not mention scoring, AI, or automation.\n- email_subject: under 70 characters, specific, not clickbait.\n- Respond with the structured JSON only."
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "id": "03132848-3efd-4d93-b859-ea36a033ee3a",
+      "name": "Score & Draft (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        2912,
+        336
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "nvidia/nemotron-3-ultra-550b-a55b"
+        },
+        "options": {
+          "maxTokens": 2500,
+          "temperature": 0.2,
+          "timeout": 120000,
+          "maxRetries": 1
+        }
+      },
+      "id": "b4aa458c-ceef-4620-a71b-4f3f7c5d01fb",
+      "name": "Nemotron 3 Ultra (Primary)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2912,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "model": "qwen/qwen3.8-27b",
+        "options": {
+          "maxTokensToSample": 2500,
+          "temperature": 0.2
+        }
+      },
+      "id": "3004324d-7ff6-4e57-9a21-5c6e1c8be3c4",
+      "name": "Groq (Fallback)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        3072,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"scores\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"scientific_relevance\": {\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 30\n        },\n        \"product_fit\": {\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 25\n        },\n        \"scale_up_potential\": {\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 20\n        },\n        \"funding_signals\": {\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 15\n        },\n        \"decision_maker\": {\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 10\n        }\n      },\n      \"required\": [\n        \"scientific_relevance\",\n        \"product_fit\",\n        \"scale_up_potential\",\n        \"funding_signals\",\n        \"decision_maker\"\n      ]\n    },\n    \"rationale\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"scientific_relevance\": {\n          \"type\": \"string\"\n        },\n        \"product_fit\": {\n          \"type\": \"string\"\n        },\n        \"scale_up_potential\": {\n          \"type\": \"string\"\n        },\n        \"funding_signals\": {\n          \"type\": \"string\"\n        },\n        \"decision_maker\": {\n          \"type\": \"string\"\n        }\n      },\n      \"required\": [\n        \"scientific_relevance\",\n        \"product_fit\",\n        \"scale_up_potential\",\n        \"funding_signals\",\n        \"decision_maker\"\n      ]\n    },\n    \"recommended_products\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"red_flags\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"confidence\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"low\",\n        \"medium\",\n        \"high\"\n      ]\n    },\n    \"email_subject\": {\n      \"type\": \"string\"\n    },\n    \"email_body\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"scores\",\n    \"rationale\",\n    \"recommended_products\",\n    \"confidence\",\n    \"email_subject\",\n    \"email_body\"\n  ]\n}"
+      },
+      "id": "5bd872b4-f2fb-4a38-9ccc-72354ebbdaa8",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        3248,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Validate LLM output, recompute total deterministically, build HTML draft with internal notes under the signature\nconst cfg = $('Config').first().json;\nconst src = $('Select Best Author per Paper').item.json;\nconst o = $json.output || {};\nconst clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));\nconst s = o.scores || {};\nconst sc = {\n  scientific_relevance: clamp(s.scientific_relevance, 30),\n  product_fit: clamp(s.product_fit, 25),\n  scale_up_potential: clamp(s.scale_up_potential, 20),\n  funding_signals: clamp(s.funding_signals, 15),\n  decision_maker: clamp(s.decision_maker, 10)\n};\nconst total = Object.values(sc).reduce((a, b) => a + b, 0);\nconst tier = total >= 75 ? 'HOT' : total >= 50 ? 'WARM' : 'COLD';\nconst esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst bodyText = String(o.email_body || '').trim();\nconst bodyHtml = esc(bodyText).split(/\\n{2,}/).map(p => `<p>${p.replace(/\\n/g, '<br>')}</p>`).join('');\nconst sig = `<p>Best regards,<br>${esc(cfg.sender_name)}<br>${esc(cfg.sender_title)}, ${esc(cfg.client_company)}${cfg.sender_extra ? '<br>' + esc(cfg.sender_extra) : ''}</p>`;\nconst r = o.rationale || {};\nconst row = (k, v, max, why) => `<tr><td style=\"padding:2px 8px\">${k}</td><td style=\"padding:2px 8px\"><b>${v}/${max}</b></td><td style=\"padding:2px 8px\">${esc(why || '')}</td></tr>`;\nconst p = src.paper, l = src.lead;\nconst notes = `<hr style=\"margin-top:28px\">\n<div style=\"font-family:Arial,sans-serif;font-size:12px;color:#555;background:#f6f6f6;padding:10px;border-left:4px solid #c00\">\n<b>INTERNAL NOTES - DELETE EVERYTHING BELOW THIS LINE BEFORE SENDING</b><br><br>\n<b>Lead score: ${total}/100 (${tier})</b> | LLM confidence: ${esc(o.confidence || 'n/a')}<br>\n<table style=\"font-size:12px;border-collapse:collapse\">\n${row('Scientific relevance', sc.scientific_relevance, 30, r.scientific_relevance)}\n${row('Product / equipment fit', sc.product_fit, 25, r.product_fit)}\n${row('Scale-up potential', sc.scale_up_potential, 20, r.scale_up_potential)}\n${row('Funding signals', sc.funding_signals, 15, r.funding_signals)}\n${row('Decision-maker', sc.decision_maker, 10, r.decision_maker)}\n</table><br>\n<b>Suggested products:</b> ${esc((o.recommended_products || []).join(', ') || 'n/a')}<br>\n<b>Red flags:</b> ${esc((o.red_flags || []).join('; ') || 'none')}<br><br>\n<b>Paper:</b> ${esc(p.title)} (${esc(p.journal)}, ${esc(p.year)})<br>\n<b>Link:</b> ${esc(p.url)}<br>\n<b>Funders:</b> ${esc(p.funders.join(', ') || 'none listed')}<br><br>\n<b>Why this contact:</b> ${esc(l.name)} - ${esc(l.position)}${l.is_corresponding ? ', corresponding author' : ''}; email source: ${esc(l.email_source || 'n/a')}${l.name_match ? ' (matches surname)' : ''}; ranking score ${l.rank_score}<br>\n<b>Affiliation:</b> ${esc((l.institutions || []).join('; ') || (l.affiliation_raw || []).join('; '))}<br>\n<b>Alternates:</b> ${esc((src.alternates || []).map(a => a.name + (a.email ? ' <' + a.email + '>' : '')).join(' | ') || 'none')}\n</div>`;\nreturn { json: {\n  to: l.email, subject: o.email_subject || `Regarding your recent paper`, html: bodyHtml + sig + notes,\n  email_body: bodyText, total_score: total, tier, scores: sc, doi: p.doi, title: p.title, lead_name: l.name\n}};"
+      },
+      "id": "c8629fb8-d174-474b-9fbf-daf96d184671",
+      "name": "Build Draft Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3264,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c5965bce-ad2e-574b-ac92-e32d4e04dbc6",
+              "leftValue": "={{ $json.total_score }}",
+              "rightValue": "={{ $('Config').first().json.min_score_for_draft }}",
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            },
+            {
+              "id": "51a91ce0-04bf-5e62-b67b-62cab9858d25",
+              "leftValue": "={{ $json.email_body }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3e00308e-fffc-4935-8ed5-db0854fb9f06",
+      "name": "Score Above Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3472,
+        416
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b5dfb3ce-cb61-4857-9624-8cb7eee87e49",
+      "name": "Skip - Low Score",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3712,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "sendTo": "={{ $json.to }}"
+        }
+      },
+      "id": "9c41afed-2a4a-4cf2-a443-9a75e606c2a5",
+      "name": "Create Gmail Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3712,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get Alert Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Alert Emails": {
+      "main": [
+        [
+          {
+            "node": "Mark Thread Read",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Extract Papers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Papers": {
+      "main": [
+        [
+          {
+            "node": "OpenAlex Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAlex Lookup": {
+      "main": [
+        [
+          {
+            "node": "Dedupe Works",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe Works": {
+      "main": [
+        [
+          {
+            "node": "Europe PMC Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Europe PMC Lookup": {
+      "main": [
+        [
+          {
+            "node": "Select Best Author per Paper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Best Author per Paper": {
+      "main": [
+        [
+          {
+            "node": "Has Reachable Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Reachable Email?": {
+      "main": [
+        [
+          {
+            "node": "Score & Draft (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip - No Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score & Draft (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Build Draft Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nemotron 3 Ultra (Primary)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Score & Draft (LLM)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq (Fallback)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Score & Draft (LLM)",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Score & Draft (LLM)",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Draft Payload": {
+      "main": [
+        [
+          {
+            "node": "Score Above Threshold?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Above Threshold?": {
+      "main": [
+        [
+          {
+            "node": "Create Gmail Draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip - Low Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}
